@@ -3,7 +3,25 @@
 #include <esp_rom_crc.h>
 
 constexpr int flashPin = 4;
+constexpr uint8_t flashLedcChannel = 2;  // Keep channel 0/timer 0 free for camera XCLK.
+constexpr uint8_t flashDuty = 96;        // ~38% PWM to avoid ESP32-CAM brownout on 5 V supply.
 bool cameraReady = false;
+bool flashPwmReady = false;
+
+void setFlash(bool on) {
+  if (flashPwmReady) {
+    if (on) {
+      // Soft-start to avoid inrush voltage sag.
+      ledcWrite(flashPin, flashDuty / 3);
+      delay(20);
+      ledcWrite(flashPin, flashDuty);
+    } else {
+      ledcWrite(flashPin, 0);
+    }
+  } else {
+    digitalWrite(flashPin, on ? HIGH : LOW);
+  }
+}
 
 void initCamera() {
   camera_config_t config = {};
@@ -24,11 +42,14 @@ void initCamera() {
   config.pin_href = 23;
   config.pin_pclk = 22;
   config.xclk_freq_hz = 20000000;
+  config.ledc_timer = LEDC_TIMER_0;
+  config.ledc_channel = LEDC_CHANNEL_0;
   config.pixel_format = PIXFORMAT_JPEG;
-  config.frame_size = FRAMESIZE_VGA;
-  config.jpeg_quality = 16;
+  config.frame_size = FRAMESIZE_QVGA;
+  config.jpeg_quality = 15;
   config.fb_count = 1;
   config.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+  config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   const esp_err_t result = esp_camera_init(&config);
   cameraReady = result == ESP_OK;
   Serial.printf("Camera init: %s\n", esp_err_to_name(result));
@@ -37,8 +58,8 @@ void initCamera() {
 void sendPhoto() {
   camera_fb_t *frame = nullptr;
   if (cameraReady) {
-    digitalWrite(flashPin, HIGH);
-    delay(150);
+    setFlash(true);
+    delay(200);
 
     // Drop the frame that may have been queued before the flash turned on.
     camera_fb_t *queuedFrame = esp_camera_fb_get();
@@ -46,7 +67,7 @@ void sendPhoto() {
       esp_camera_fb_return(queuedFrame);
       frame = esp_camera_fb_get();
     }
-    digitalWrite(flashPin, LOW);
+    setFlash(false);
   }
   if (!frame || frame->len < 4 || frame->len > 48 * 1024) {
     Serial1.println("ERR");
@@ -76,9 +97,12 @@ void setup() {
   Serial1.begin(115200, SERIAL_8N1, 14, 13);
   Serial.println("Camera UART ready");
   initCamera();
+  flashPwmReady = ledcAttachChannel(flashPin, 5000, 8, flashLedcChannel);
+  setFlash(false);
 #if __has_include("OtaSecrets.h")
   if (wifiSsid[0] && otaPassword[0]) {
     WiFi.mode(WIFI_STA);
+    WiFi.setTxPower(WIFI_POWER_11dBm);
     WiFi.setAutoReconnect(true);
     WiFi.begin(wifiSsid, wifiPassword);
     Serial.println("Connecting to Wi-Fi for OTA");
@@ -96,7 +120,10 @@ void loop() {
     if (!otaReady) {
       ArduinoOTA.setHostname(otaHostname);
       ArduinoOTA.setPassword(otaPassword);
-      ArduinoOTA.onStart([]() { Serial.println("OTA started"); });
+      ArduinoOTA.onStart([]() {
+        setFlash(false);
+        Serial.println("OTA started");
+      });
       ArduinoOTA.onEnd([]() { Serial.println("OTA complete"); });
       ArduinoOTA.onError([](ota_error_t error) {
         if (error == OTA_BEGIN_ERROR) {
@@ -121,5 +148,7 @@ void loop() {
     Serial.println("Ping received");
   } else if (command == 'P') {
     sendPhoto();
+  } else {
+    delay(1);
   }
 }
