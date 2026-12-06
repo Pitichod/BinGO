@@ -3,24 +3,11 @@
 #include <esp_rom_crc.h>
 
 constexpr int flashPin = 4;
-constexpr uint8_t flashLedcChannel = 2;  // Keep channel 0/timer 0 free for camera XCLK.
-constexpr uint8_t flashDuty = 96;        // ~38% PWM to avoid ESP32-CAM brownout on 5 V supply.
+constexpr bool useFlash = false;
 bool cameraReady = false;
-bool flashPwmReady = false;
 
 void setFlash(bool on) {
-  if (flashPwmReady) {
-    if (on) {
-      // Soft-start to avoid inrush voltage sag.
-      ledcWrite(flashPin, flashDuty / 3);
-      delay(20);
-      ledcWrite(flashPin, flashDuty);
-    } else {
-      ledcWrite(flashPin, 0);
-    }
-  } else {
-    digitalWrite(flashPin, on ? HIGH : LOW);
-  }
+  digitalWrite(flashPin, (useFlash && on) ? HIGH : LOW);
 }
 
 void initCamera() {
@@ -97,7 +84,6 @@ void setup() {
   Serial1.begin(115200, SERIAL_8N1, 14, 13);
   Serial.println("Camera UART ready");
   initCamera();
-  flashPwmReady = ledcAttachChannel(flashPin, 5000, 8, flashLedcChannel);
   setFlash(false);
 #if __has_include("OtaSecrets.h")
   if (wifiSsid[0] && otaPassword[0]) {
