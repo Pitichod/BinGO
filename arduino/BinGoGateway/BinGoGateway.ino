@@ -453,7 +453,7 @@ void setup() {
   if (xTaskCreate(espNowTask, "espnow", 4096, nullptr, 3, nullptr) != pdPASS) {
     Serial.println("ESP-NOW task could not start");
   }
-  if (xTaskCreate(yoloTask, "yolo", 12288, nullptr, 1, nullptr) != pdPASS) {
+  if (xTaskCreate(yoloTask, "yolo", 8192, nullptr, 1, nullptr) != pdPASS) {
     Serial.println("YOLO task could not start");
   }
 

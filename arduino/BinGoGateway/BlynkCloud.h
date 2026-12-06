@@ -27,6 +27,10 @@ inline bool blynkNeedReconnect = false;
 inline std::atomic<bool> blynkCaptureRequested{false};
 
 #ifdef BINGO_USE_BLYNK_SSL
+BLYNK_CONNECTED() {
+  Blynk.syncVirtual(V5);
+}
+
 BLYNK_WRITE(V5) {
   if (param.asInt() != 0) {
     blynkCaptureRequested.store(true);
@@ -180,9 +184,15 @@ inline void blynkTask(void *) {
       continue;
     }
 
+    bool connectFailed = false;
     if (blynkNeedReconnect || !Blynk.connected()) {
       blynkNeedReconnect = false;
-      Blynk.connect(3000);
+      if (!Blynk.connect(10000)) {
+        connectFailed = true;
+        Serial.printf("BLYNK reconnect failed (freeHeap=%u, maxBlock=%u)\n",
+                      static_cast<unsigned>(ESP.getFreeHeap()),
+                      static_cast<unsigned>(ESP.getMaxAllocHeap()));
+      }
     } else {
       Blynk.run();
     }
@@ -213,6 +223,7 @@ inline void blynkTask(void *) {
     }
 
     xSemaphoreGive(cloudTlsMutex);
+    if (connectFailed) vTaskDelay(pdMS_TO_TICKS(5000));
   }
 }
 #endif
@@ -227,7 +238,7 @@ inline void beginBlynkCloud() {
   cloudRingMutex = xSemaphoreCreateMutex();
   Blynk.config(BLYNK_AUTH_TOKEN, BLYNK_SERVER);
   if (!cloudRingMutex ||
-      xTaskCreate(blynkTask, "blynk", 8192, nullptr, 1, &blynkTaskHandle) != pdPASS) {
+      xTaskCreate(blynkTask, "blynk", 6144, nullptr, 1, &blynkTaskHandle) != pdPASS) {
     Serial.println("BLYNK: publisher task could not start");
     return;
   }

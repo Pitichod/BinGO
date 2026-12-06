@@ -215,6 +215,7 @@ inline int cloudPostExclusive(const char *path, const char *body) {
   if (blynkConfigured() && ESP.getMaxAllocHeap() < cloudTlsMinFreeBlock) pauseBlynkForTls();
   const int status = cloudPost(path, body);
   xSemaphoreGive(cloudTlsMutex);
+  if (blynkTaskHandle) xTaskNotifyGive(blynkTaskHandle);
   return status;
 }
 
@@ -291,7 +292,7 @@ inline void cloudTask(void *) {
   bool telemetrySent = false;
   CloudItem item;
   bool haveItem = false;
-  char body[512];
+  static char body[512];
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(500));
     if (WiFi.status() != WL_CONNECTED || !tlsClockReady() || cloudYoloWaiting()) continue;
@@ -324,7 +325,7 @@ inline void beginCloudUploads() {
     return;
   }
   cloudItems = xQueueCreate(cloudItemQueueSize, sizeof(CloudItem));
-  if (!cloudItems || xTaskCreate(cloudTask, "cloud", 8192, nullptr, 1, nullptr) != pdPASS) {
+  if (!cloudItems || xTaskCreate(cloudTask, "cloud", 6144, nullptr, 1, nullptr) != pdPASS) {
     Serial.println("Cloud uploads: task could not start");
     return;
   }
