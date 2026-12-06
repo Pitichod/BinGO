@@ -14,6 +14,7 @@ BinGO is an ESP32 waste sorter. It waits for an item to settle on the weighing t
 2. In Arduino IDE, install the **esp32 by Espressif Systems** board package (3.x). In Library Manager, install **HX711 Arduino Library** by Bogdan Necula, **LiquidCrystal_I2C** by Martin Kubovčík and Frank de Brabander, **DHT sensor library** by Adafruit, and **Adafruit Unified Sensor**.
 3. Copy [OtaSecrets.example.h](arduino/OtaSecrets.example.h) into each sketch folder as `OtaSecrets.h` and fill in the Wi-Fi and OTA settings. Copy [EspNowPeer.example.h](arduino/EspNowPeer.example.h) into each main board's sketch folder as `EspNowPeer.h` and enter the other board's station MAC address. The boards must use the same 2.4 GHz Wi-Fi channel.
 4. Copy [YoloSecrets.example.h](arduino/BinGoGateway/YoloSecrets.example.h) to `YoloSecrets.h` in the gateway folder. Set the YOLO deployment URL and API key. Git ignores these local settings files.
+   To send live data to the owner dashboard, also copy [CloudSecrets.example.h](arduino/BinGoGateway/CloudSecrets.example.h) to `CloudSecrets.h` and set the server URL and the same `DEVICE_KEY` as the server. Leave the URL empty to turn uploads off. The gateway posts telemetry every 30 s and one record per sorted item.
 5. Flash each board once over USB with an OTA-compatible partition scheme. Subsequent uploads can use `bingo-gateway`, `bingo-sensor-node`, or `bingo-camera` under **Tools → Port**. Upload the gateway and sensor node together when their ESP-NOW packet format changes.
 
 ## Test the sorter

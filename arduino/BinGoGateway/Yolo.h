@@ -24,6 +24,11 @@ constexpr char multipartTail[] = "\r\n--BinGoJPEG--\r\n";
 constexpr size_t maxJpegBytes = 48 * 1024;
 uint8_t yoloBody[sizeof(multipartHead) - 1 + maxJpegBytes + sizeof(multipartTail) - 1];
 
+// Last outcome for cloud telemetry. cameraFault: the camera did not deliver a valid JPEG.
+const char *yoloLastError = nullptr;
+bool yoloCameraFault = false;
+float yoloLastScore = 0;
+
 inline bool tlsClockReady() {
   return time(nullptr) >= 1704067200;
 }
@@ -75,6 +80,7 @@ inline String bestYoloClass(const String &body) {
   String label;
   if (bestName) {
     label = bestName;
+    yoloLastScore = bestScore;
     Serial.printf("YOLO top class: %s (%.1f%%)\n", bestName, bestScore * 100);
   }
   cJSON_Delete(root);
@@ -82,6 +88,7 @@ inline String bestYoloClass(const String &body) {
 }
 
 inline String runYolo(HardwareSerial &camera) {
+  yoloLastScore = 0;
   if (!yoloApiKey[0] || strncmp(yoloUrl, "https://", 8) != 0) {
     Serial.println("YOLO: configure HTTPS URL and API key in YoloSecrets.h");
     return {};
@@ -105,6 +112,8 @@ inline String runYolo(HardwareSerial &camera) {
       sscanf(header, "JPEG %u %lx", &length, &crc) != 2 ||
       length < 4 || length > maxJpegBytes) {
     Serial.println("YOLO: no valid JPEG header from camera");
+    yoloCameraFault = true;
+    yoloLastError = "no JPEG from camera";
     return {};
   }
 
@@ -114,8 +123,11 @@ inline String runYolo(HardwareSerial &camera) {
       jpeg[0] != 0xff || jpeg[1] != 0xd8 ||
       jpeg[length - 2] != 0xff || jpeg[length - 1] != 0xd9) {
     Serial.println("YOLO: incomplete or invalid JPEG");
+    yoloCameraFault = true;
+    yoloLastError = "invalid JPEG from camera";
     return {};
   }
+  yoloCameraFault = false;
   memcpy(yoloBody, multipartHead, sizeof(multipartHead) - 1);
   memcpy(jpeg + length, multipartTail, sizeof(multipartTail) - 1);
   const String authorization = String("Bearer ") + yoloApiKey;
@@ -143,10 +155,15 @@ inline String runYolo(HardwareSerial &camera) {
   const int status = esp_http_client_get_status_code(client);
   esp_http_client_cleanup(client);
   Serial.printf("\nYOLO HTTP %d (%s)\n", status, esp_err_to_name(result));
-  if (result != ESP_OK || status != 200) return {};
-  if (response.incomplete) {
-    Serial.println("YOLO: response too large or memory unavailable");
+  if (result != ESP_OK || status != 200) {
+    yoloLastError = result != ESP_OK ? "YOLO request failed" : "YOLO HTTP error";
     return {};
   }
+  if (response.incomplete) {
+    Serial.println("YOLO: response too large or memory unavailable");
+    yoloLastError = "YOLO response too large";
+    return {};
+  }
+  yoloLastError = nullptr;
   return bestYoloClass(response.body);
 }

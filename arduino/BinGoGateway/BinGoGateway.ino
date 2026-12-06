@@ -12,6 +12,7 @@
 #include "GatewayDisplay.h"
 #include "EnvironmentSensors.h"
 #include "BlynkCloud.h"
+#include "Cloud.h"
 
 #if __has_include("OtaSecrets.h")
 #include <ArduinoOTA.h>
@@ -193,6 +194,7 @@ void transmitSortPacket(uint8_t seq, uint8_t bin) {
 void sendSortNow(uint8_t bin) {
   if (!espNowReady.load() || WiFi.status() != WL_CONNECTED) {
     Serial.println("Sort skipped: Sensor node ESP-NOW link is not ready");
+    cloudFinishItem(0, "not_sent");
     return;
   }
   if (awaitingSort) {
@@ -204,6 +206,7 @@ void sendSortNow(uint8_t bin) {
   pendingSortBin = bin;
   sortRetryCount = 0;
   transmitSortPacket(awaitingSort, pendingSortBin);
+  cloudClaimItem(awaitingSort, bin);
   Serial.printf("Sort: Bin %u command queued (seq %u), waiting for Sensor node\n",
                 static_cast<unsigned>(bin), static_cast<unsigned>(awaitingSort));
 }
@@ -218,6 +221,7 @@ void sortYoloResult(const String &label) {
   if (label.isEmpty()) {
     showLcd("YOLO", "No valid class");
     Serial.println("Sort skipped: no valid class");
+    cloudQueueItem("", 0, 0, "no_class");
     return;
   }
   showLcd("Detected", label.c_str());
@@ -225,9 +229,11 @@ void sortYoloResult(const String &label) {
   const uint8_t bin = binForClass(label.c_str());
   if (!bin) {
     Serial.printf("Sort skipped: no unique bin for %s\n", label.c_str());
+    cloudQueueItem(label.c_str(), yoloLastScore, 0, "unmapped");
     return;
   }
   Serial.printf("Sort %s -> Bin %u\n", label.c_str(), static_cast<unsigned>(bin));
+  cloudHoldItem(label.c_str(), yoloLastScore, bin);
   queueSortCommand(bin);
 }
 
@@ -241,7 +247,9 @@ void yoloTask(void *) {
     String label;
     if (!cloudTlsMutex || xSemaphoreTake(cloudTlsMutex, portMAX_DELAY) == pdTRUE) {
       pauseBlynkForTls();
+      lockCameraUart();
       label = runYolo(Serial1);
+      unlockCameraUart();
       if (cloudTlsMutex) xSemaphoreGive(cloudTlsMutex);
     }
     yoloBusy.store(false);
@@ -273,6 +281,7 @@ void espNowTask(void *) {
           case 4: Serial.println("Sort rejected: servo PWM failed"); break;
           default: Serial.println("Sort: unexpected reply"); break;
         }
+        cloudFinishItem(awaitingSort, (reply & 0xff) == 1 ? "sorted" : "rejected");
         awaitingSort = 0;
       } else if (millis() - sortSentAt >= sortAckTimeoutMs) {
         if (sortRetryCount < maxSortRetries && espNowReady.load() &&
@@ -286,6 +295,7 @@ void espNowTask(void *) {
           transmitSortPacket(awaitingSort, pendingSortBin);
         } else {
           Serial.println("Sort: no command reply from Sensor node after retries; check firmware and node log");
+          cloudFinishItem(awaitingSort, "not_sent");
           awaitingSort = 0;
         }
       }
@@ -296,6 +306,7 @@ void espNowTask(void *) {
         xQueueReceive(sensorReplies, &reply, 0) == pdTRUE &&
         reply.token == pendingPing) {
       nodeChecked = nodeOnline = true;
+      cloudNoteReply(reply.distanceMm, reply.weightGrams, static_cast<uint8_t>(reply.dumpStatus));
       if (showPingResult) {
         Serial.println("Sensor node OK (ESP-NOW)");
         showMeasurements(reply.weightGrams, reply.distanceMm);
@@ -330,6 +341,7 @@ void espNowTask(void *) {
     } else if (pendingPing && millis() - pingStarted >= 1000) {
       nodeChecked = true;
       nodeOnline = false;
+      cloudNoteNodeOffline();
       if (showPingResult) {
         showLcd("Sensor node", "No reply");
         Serial.println("Sensor node ESP-NOW TIMEOUT");
@@ -407,6 +419,7 @@ void setup() {
   beginEnvironmentSensors(i2cReady);
   if (i2cReady) beginLcd();
   beginBlynkCloud();
+  beginCloudUploads();
 
   Serial1.setRxBufferSize(4096);
   Serial1.begin(115200, SERIAL_8N1, 27, 26);
