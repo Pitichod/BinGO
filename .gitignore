@@ -2,3 +2,4 @@
 /arduino/BinGoGateway/YoloSecrets.h
 /arduino/BinGoGateway/BlynkSecrets.h
 /arduino/*/EspNowPeer.h
+/arduino/BinGoGateway/CloudSecrets.h
