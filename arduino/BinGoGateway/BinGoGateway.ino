@@ -146,6 +146,17 @@ void updateHomeStatus() {
   else setLcdHomeStatus("Ready to sort");
 }
 
+const char *dumpStatusLabel(DumpStatus status) {
+  switch (status) {
+    case DumpStatus::Retrying: return "Retrying";
+    case DumpStatus::ItemStuck: return "Item Stuck";
+    case DumpStatus::CheckScale: return "Check Scale";
+    case DumpStatus::ServoError: return "Servo Error";
+    case DumpStatus::Normal: return "Normal";
+  }
+  return "Normal";
+}
+
 void reportDumpStatus(DumpStatus status) {
   if (status == nodeDumpStatus) return;
   nodeDumpStatus = status;
@@ -161,16 +172,16 @@ void reportDumpStatus(DumpStatus status) {
     case DumpStatus::CheckScale:
       Serial.println("ALERT: could not verify weight after dump");
       showLcd("Dump unverified", "Check tray/scale");
-      queueBlynkEvent("check_scale", "Could not verify tray weight");
       break;
     case DumpStatus::ServoError:
       Serial.println("ALERT: servo cycle could not complete");
       showLcd("Dump stopped", "Check the servo");
-      queueBlynkEvent("servo_error", "Servo cycle could not complete");
       break;
     case DumpStatus::Normal:
       break;
   }
+  const uint16_t emptyDist[4] = {0, 0, 0, 0};
+  queueBlynkTelemetry(emptyDist, NAN, NAN, NAN, INT32_MIN, dumpStatusLabel(status));
 }
 
 void queueSortCommand(uint8_t bin) {
@@ -251,7 +262,15 @@ void yoloTask(void *) {
 
 void espNowTask(void *) {
   unsigned long lastBlynkTelemetry = 0;
+  uint16_t lastDistanceMm[4] = {0, 0, 0, 0};
+  int32_t lastWeightGrams = INT32_MIN;
   for (;;) {
+    if (blynkCaptureRequested.exchange(false)) {
+      if (WiFi.status() == WL_CONNECTED && tlsClockReady() && !awaitingSort && !yoloBusy.load()) {
+        if (queueYoloJob()) Serial.println("YOLO: triggered from Blynk dashboard (V5)");
+      }
+    }
+
     if (manualPingRequested.exchange(false)) {
       pingSensorNode(true);
     }
@@ -312,11 +331,8 @@ void espNowTask(void *) {
         }
       }
       reportDumpStatus(reply.dumpStatus);
-      const unsigned long now = millis();
-      if (lastBlynkTelemetry == 0 || now - lastBlynkTelemetry >= blynkTelemetryIntervalMs) {
-        lastBlynkTelemetry = now;
-        queueBlynkTelemetry(reply.distanceMm, lightLux.load());
-      }
+      for (size_t i = 0; i < 4; ++i) lastDistanceMm[i] = reply.distanceMm[i];
+      lastWeightGrams = reply.weightGrams;
       pendingPing = 0;
       if (reply.readyItemId && reply.readyItemId != lastCapturedItem &&
           millis() - pingStarted < 1000 && tlsClockReady() &&
@@ -339,7 +355,16 @@ void espNowTask(void *) {
 
     updateHomeStatus();
 
-    if (!pendingPing && !awaitingSort && millis() - lastNodeProbe >= 1000) {
+    const unsigned long now = millis();
+    if (now - lastBlynkTelemetry >= blynkTelemetryIntervalMs ||
+        (lastBlynkTelemetry == 0 && now >= 5000)) {
+      lastBlynkTelemetry = now;
+      queueBlynkTelemetry(lastDistanceMm, lightLux.load(), temperatureC.load(),
+                          humidityPercent.load(), lastWeightGrams,
+                          dumpStatusLabel(nodeDumpStatus));
+    }
+
+    if (!pendingPing && !awaitingSort && now - lastNodeProbe >= 1000) {
       pingSensorNode(false);
     }
 

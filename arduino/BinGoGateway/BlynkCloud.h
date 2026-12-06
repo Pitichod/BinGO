@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -23,6 +24,16 @@
 // Shared mutex so YOLO HTTPS and Blynk TLS do not run concurrent mbedTLS sessions.
 inline SemaphoreHandle_t cloudTlsMutex = nullptr;
 inline bool blynkNeedReconnect = false;
+inline std::atomic<bool> blynkCaptureRequested{false};
+
+#ifdef BINGO_USE_BLYNK_SSL
+BLYNK_WRITE(V5) {
+  if (param.asInt() != 0) {
+    blynkCaptureRequested.store(true);
+    Blynk.virtualWrite(V5, 0);
+  }
+}
+#endif
 
 inline bool initCloudTlsMutex() {
   if (!cloudTlsMutex) cloudTlsMutex = xSemaphoreCreateMutex();
@@ -43,6 +54,9 @@ struct CloudRecord {
   CloudRecordKind kind = CloudRecordKind::Telemetry;
   uint16_t distanceMm[4] = {0, 0, 0, 0};
   float lightLux = NAN;
+  float temperatureC = NAN;
+  float humidityPercent = NAN;
+  int32_t weightGrams = INT32_MIN;
   char text[32] = {};
   char detail[48] = {};
 };
@@ -77,11 +91,18 @@ inline void enqueueCloudRecord(const CloudRecord &record) {
   }
 }
 
-inline void queueBlynkTelemetry(const uint16_t distanceMm[4], float lux) {
+inline void queueBlynkTelemetry(const uint16_t distanceMm[4], float lux, float tempC,
+                                float humPercent, int32_t weightGrams, const char *statusText) {
   CloudRecord rec;
   rec.kind = CloudRecordKind::Telemetry;
   for (size_t i = 0; i < 4; ++i) rec.distanceMm[i] = distanceMm[i];
   rec.lightLux = lux;
+  rec.temperatureC = tempC;
+  rec.humidityPercent = humPercent;
+  rec.weightGrams = weightGrams;
+  if (statusText && statusText[0]) {
+    snprintf(rec.text, sizeof(rec.text), "%.31s", statusText);
+  }
   enqueueCloudRecord(rec);
 }
 
@@ -124,6 +145,19 @@ inline bool flushOneCloudRecord(const CloudRecord &rec) {
     }
     if (isfinite(rec.lightLux)) {
       Blynk.virtualWrite(V4, rec.lightLux);
+    }
+    if (isfinite(rec.temperatureC)) {
+      Blynk.virtualWrite(V8, rec.temperatureC);
+    }
+    if (isfinite(rec.humidityPercent)) {
+      Blynk.virtualWrite(V9, rec.humidityPercent);
+    }
+    if (rec.weightGrams != INT32_MIN) {
+      const int32_t clamped = rec.weightGrams < 0 ? 0 : (rec.weightGrams > 5000 ? 5000 : rec.weightGrams);
+      Blynk.virtualWrite(V10, static_cast<double>(clamped));
+    }
+    if (rec.text[0]) {
+      Blynk.virtualWrite(V11, rec.text);
     }
     return Blynk.connected();
   }
