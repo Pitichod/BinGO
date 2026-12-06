@@ -7,6 +7,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
+#include "I2cBus.h"
 
 LiquidCrystal_I2C *gatewayLcd = nullptr;
 QueueHandle_t lcdPages = nullptr;
@@ -22,6 +23,8 @@ struct LcdPage {
 };
 
 inline void drawLcd(const char *top, const char *bottom) {
+  I2cLock lock;
+  if (!lock.acquired()) return;
   const char *rows[] = {top, bottom};
   for (uint8_t i = 0; i < 2; ++i) {
     char line[17];
@@ -62,14 +65,22 @@ inline void showLcd(const char *top, const char *bottom) {
 inline void beginLcd() {
   constexpr uint8_t addresses[] = {0x27, 0x3f};
   for (uint8_t address : addresses) {
-    Wire.beginTransmission(address);
-    if (Wire.endTransmission() != 0) continue;
-    static LiquidCrystal_I2C lcd(address, 16, 2);
-    lcd.begin(16, 2);
-    lcd.backlight();
-    gatewayLcd = &lcd;
+    bool found = false;
+    {
+      I2cLock lock;
+      if (!lock.acquired()) return;
+      Wire.beginTransmission(address);
+      found = Wire.endTransmission() == 0;
+      if (found) {
+        static LiquidCrystal_I2C lcd(address, 16, 2);
+        lcd.begin(16, 2);
+        lcd.backlight();
+        gatewayLcd = &lcd;
+      }
+    }
+    if (!found) continue;
     lcdPages = xQueueCreate(1, sizeof(LcdPage));
-    if (!lcdPages || xTaskCreate(lcdTask, "lcd", 3072, nullptr, 1, nullptr) != pdPASS) {
+    if (!lcdPages || xTaskCreate(lcdTask, "lcd", 3072, nullptr, 2, nullptr) != pdPASS) {
       if (lcdPages) vQueueDelete(lcdPages);
       lcdPages = nullptr;
       Serial.println("LCD: display task could not start");

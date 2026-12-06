@@ -1,3 +1,4 @@
 /arduino/*/OtaSecrets.h
 /arduino/BinGoGateway/YoloSecrets.h
+/arduino/BinGoGateway/BlynkSecrets.h
 /arduino/*/EspNowPeer.h

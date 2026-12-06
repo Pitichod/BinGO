@@ -1,7 +1,12 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <atomic>
+#include <driver/gpio.h>
 #include <esp_now.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
 #include "Weight.h"
 
 
@@ -22,6 +27,11 @@ constexpr uint8_t peerMac[6] = {};
 bool espNowReady = false;
 std::atomic<uint32_t> receivedPing{0};
 std::atomic<uint16_t> sortRequest{0};
+uint8_t lastSortSeq = 0;
+uint8_t lastSortStatus = 0;
+QueueHandle_t echoDurationQueue = nullptr;
+volatile int8_t activeEchoPin = -1;
+volatile int64_t echoRiseUs = 0;
 constexpr uint8_t distanceSensorCount = 2;
 constexpr uint8_t trigPins[] = {18, 19, 21, 22};
 constexpr uint8_t echoPins[] = {34, 35, 36, 39};
@@ -209,13 +219,42 @@ struct SensorReply {
 };
 static_assert(sizeof(SensorReply) == 24, "ESP-NOW reply size");
 
+void IRAM_ATTR echoIsr() {
+  const int8_t pin = activeEchoPin;
+  if (pin < 0) return;
+  const int64_t now = esp_timer_get_time();
+  if (gpio_get_level(static_cast<gpio_num_t>(pin)) != 0) {
+    echoRiseUs = now;
+  } else if (echoRiseUs > 0) {
+    const int64_t elapsed = now - echoRiseUs;
+    echoRiseUs = 0;
+    if (elapsed > 0 && elapsed <= 30000 && echoDurationQueue != nullptr) {
+      const uint32_t durationUs = static_cast<uint32_t>(elapsed);
+      BaseType_t higherPriorityWoken = pdFALSE;
+      xQueueOverwriteFromISR(echoDurationQueue, &durationUs, &higherPriorityWoken);
+      if (higherPriorityWoken == pdTRUE) portYIELD_FROM_ISR();
+    }
+  }
+}
+
 uint16_t measureDistance(uint8_t trig, uint8_t echo) {
+  if (!echoDurationQueue) return 0;
+  xQueueReset(echoDurationQueue);
+  echoRiseUs = 0;
+  activeEchoPin = static_cast<int8_t>(echo);
+
+  digitalWrite(trig, LOW);
+  delayMicroseconds(2);
   digitalWrite(trig, HIGH);
   delayMicroseconds(10);
   digitalWrite(trig, LOW);
-  const unsigned long duration = pulseIn(echo, HIGH, 25000);
-  delay(60);  // Give echoes time to decay before firing another transducer.
-  const unsigned long mm = (duration * 10 + 29) / 58;
+
+  uint32_t durationUs = 0;
+  const bool gotEcho = xQueueReceive(echoDurationQueue, &durationUs, pdMS_TO_TICKS(30)) == pdTRUE;
+  activeEchoPin = -1;
+  vTaskDelay(pdMS_TO_TICKS(60));  // Give echoes time to decay before firing another transducer.
+  if (!gotEcho) return 0;
+  const unsigned long mm = (static_cast<unsigned long>(durationUs) * 10 + 29) / 58;
   return mm >= 20 && mm <= 4000 ? static_cast<uint16_t>(mm) : 0;
 }
 
@@ -264,10 +303,12 @@ void setup() {
   digitalWrite(tiltPin, LOW);
   Serial.println("Servo test: r/R rotate, t/T tilt, x stop PWM");
   Serial.println("Servo sequence: 1-4 select bin");
+  echoDurationQueue = xQueueCreate(1, sizeof(uint32_t));
   for (uint8_t i = 0; i < distanceSensorCount; ++i) {
     pinMode(trigPins[i], OUTPUT);
     digitalWrite(trigPins[i], LOW);
     pinMode(echoPins[i], INPUT);
+    attachInterrupt(digitalPinToInterrupt(echoPins[i]), echoIsr, CHANGE);
   }
 #if __has_include("OtaSecrets.h")
   if (wifiSsid[0] && otaPassword[0]) {
@@ -327,12 +368,22 @@ void loop() {
   startEspNow();
   const uint16_t request = sortRequest.exchange(0);
   if (request && espNowReady && WiFi.status() == WL_CONNECTED) {
-    const uint8_t bin = request & 0xff;
-    Serial.printf("ESP-NOW sort request: Bin %u\n", static_cast<unsigned>(bin));
+    const uint8_t seq = static_cast<uint8_t>(request >> 8);
+    const uint8_t bin = static_cast<uint8_t>(request & 0xff);
     uint8_t status;
-    if (servoPhase != ServoPhase::Idle) status = 2;
-    else status = startDump(bin - 1) ? 1 : 4;
-    const uint8_t reply[] = {static_cast<uint8_t>(request >> 8), status};
+    if (seq == lastSortSeq && lastSortStatus != 0) {
+      status = lastSortStatus;
+      Serial.printf("ESP-NOW duplicate sort seq %u: re-sending ACK status %u\n",
+                    static_cast<unsigned>(seq), static_cast<unsigned>(status));
+    } else {
+      Serial.printf("ESP-NOW sort request: seq %u -> Bin %u\n",
+                    static_cast<unsigned>(seq), static_cast<unsigned>(bin));
+      if (servoPhase != ServoPhase::Idle) status = 2;
+      else status = startDump(bin - 1) ? 1 : 4;
+      lastSortSeq = seq;
+      lastSortStatus = status;
+    }
+    const uint8_t reply[] = {seq, status};
     const esp_err_t result = esp_now_send(peerMac, reply, sizeof(reply));
     if (result != ESP_OK) Serial.printf("Sort reply failed: %s\n", esp_err_to_name(result));
   }

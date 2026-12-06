@@ -3,12 +3,15 @@
 #include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/task.h>
 #include <esp_now.h>
 #include <esp_random.h>
+#include "I2cBus.h"
 #include "Yolo.h"
 #include "BinClasses.h"
 #include "GatewayDisplay.h"
 #include "EnvironmentSensors.h"
+#include "BlynkCloud.h"
 
 #if __has_include("OtaSecrets.h")
 #include <ArduinoOTA.h>
@@ -24,7 +27,11 @@ bool otaReady = false;
 constexpr uint8_t peerMac[6] = {};
 #endif
 
-bool espNowReady = false;
+constexpr uint8_t maxSortRetries = 3;
+constexpr unsigned long sortAckTimeoutMs = 500;
+constexpr unsigned long blynkTelemetryIntervalMs = 15000;
+
+std::atomic<bool> espNowReady{false};
 enum class DumpStatus : uint32_t { Normal, Retrying, ItemStuck, CheckScale, ServoError };
 struct SensorReply {
   uint32_t token;
@@ -34,7 +41,11 @@ struct SensorReply {
   DumpStatus dumpStatus;
 };
 static_assert(sizeof(SensorReply) == 24, "ESP-NOW reply size");
+
 QueueHandle_t sensorReplies = nullptr;
+QueueHandle_t sortCommands = nullptr;
+QueueHandle_t yoloJobs = nullptr;
+
 uint32_t pendingPing = 0;
 unsigned long pingStarted = 0;
 bool showPingResult = false;
@@ -42,12 +53,18 @@ bool wifiWasOnline = false;
 bool nodeChecked = false;
 bool nodeOnline = false;
 unsigned long lastNodeProbe = 0;
+std::atomic<bool> manualPingRequested{false};
+
 std::atomic<uint16_t> sortReply{0};
 uint8_t sortSequence = 0;
 uint8_t awaitingSort = 0;
+uint8_t pendingSortBin = 0;
+uint8_t sortRetryCount = 0;
 unsigned long sortSentAt = 0;
-bool yoloPending = false;
+
+std::atomic<bool> yoloPending{false};
 unsigned long yoloRequestedAt = 0;
+std::atomic<bool> yoloBusy{false};
 uint32_t lastCapturedItem = 0;
 DumpStatus nodeDumpStatus = DumpStatus::Normal;
 
@@ -56,7 +73,9 @@ void reportDumpStatus(DumpStatus status);
 void receivePing(const esp_now_recv_info_t *info, const uint8_t *data, int length) {
   if (memcmp(info->src_addr, peerMac, sizeof(peerMac)) != 0) return;
   if (length == 2) sortReply.store((uint16_t(data[0]) << 8) | data[1]);
-  else if (length == static_cast<int>(sizeof(SensorReply))) xQueueOverwrite(sensorReplies, data);
+  else if (length == static_cast<int>(sizeof(SensorReply)) && sensorReplies) {
+    xQueueOverwrite(sensorReplies, data);
+  }
 }
 
 void startEspNow() {
@@ -74,21 +93,17 @@ void startEspNow() {
   memcpy(peer.peer_addr, peerMac, sizeof(peerMac));
   peer.ifidx = WIFI_IF_STA;
   peer.channel = 0;  // Follow the channel selected by the Wi-Fi network.
-  sensorReplies = xQueueCreate(1, sizeof(SensorReply));
-  if (!sensorReplies) {
-    Serial.println("ESP-NOW: could not allocate sensor reply queue");
-    return;
-  }
   esp_err_t result = esp_now_init();
   if (result == ESP_OK) result = esp_now_add_peer(&peer);
   if (result == ESP_OK) result = esp_now_register_recv_cb(receivePing);
-  espNowReady = result == ESP_OK;
+  const bool ready = result == ESP_OK;
+  espNowReady.store(ready);
   Serial.printf("ESP-NOW init: %s\n", esp_err_to_name(result));
-  if (!espNowReady) showLcd("ESP-NOW", "Startup error");
+  if (!ready) showLcd("ESP-NOW", "Startup error");
 }
 
 void pingSensorNode(bool showResult) {
-  if (!espNowReady || WiFi.status() != WL_CONNECTED) {
+  if (!espNowReady.load() || WiFi.status() != WL_CONNECTED) {
     if (showResult) Serial.println("Sensor node ESP-NOW link is not ready");
     return;
   }
@@ -119,9 +134,10 @@ void updateHomeStatus() {
     return;
   }
   wifiWasOnline = true;
-  if (!espNowReady) setLcdHomeStatus("Check node link");
+  if (!espNowReady.load()) setLcdHomeStatus("Check node link");
   else if (!nodeChecked) setLcdHomeStatus("Looking for node");
   else if (!nodeOnline) setLcdHomeStatus("Node offline");
+  else if (yoloBusy.load()) setLcdHomeStatus("Reading item...");
   else if (nodeDumpStatus == DumpStatus::Retrying) setLcdHomeStatus("Retrying dump...");
   else if (nodeDumpStatus == DumpStatus::ItemStuck) setLcdHomeStatus("Clear the tray");
   else if (nodeDumpStatus == DumpStatus::CheckScale) setLcdHomeStatus("Check the scale");
@@ -140,22 +156,42 @@ void reportDumpStatus(DumpStatus status) {
     case DumpStatus::ItemStuck:
       Serial.println("ALERT: item still on tray after dump retries");
       showLcd("Item stuck", "Clear the tray");
+      queueBlynkEvent("item_stuck", "Item still on tray after retries");
       break;
     case DumpStatus::CheckScale:
       Serial.println("ALERT: could not verify weight after dump");
       showLcd("Dump unverified", "Check tray/scale");
+      queueBlynkEvent("check_scale", "Could not verify tray weight");
       break;
     case DumpStatus::ServoError:
       Serial.println("ALERT: servo cycle could not complete");
       showLcd("Dump stopped", "Check the servo");
+      queueBlynkEvent("servo_error", "Servo cycle could not complete");
       break;
     case DumpStatus::Normal:
       break;
   }
 }
 
-void sendSort(uint8_t bin) {
-  if (!espNowReady || WiFi.status() != WL_CONNECTED) {
+void queueSortCommand(uint8_t bin) {
+  if (!sortCommands || bin < 1 || bin > 4) return;
+  if (xQueueSend(sortCommands, &bin, 0) != pdTRUE) {
+    Serial.println("Sort queue full; command skipped");
+  }
+}
+
+void transmitSortPacket(uint8_t seq, uint8_t bin) {
+  const uint8_t request[] = {seq, bin};
+  sortReply.store(0);
+  const esp_err_t result = esp_now_send(peerMac, request, sizeof(request));
+  if (result != ESP_OK) {
+    Serial.printf("Sort send failed: %s\n", esp_err_to_name(result));
+  }
+  sortSentAt = millis();
+}
+
+void sendSortNow(uint8_t bin) {
+  if (!espNowReady.load() || WiFi.status() != WL_CONNECTED) {
     Serial.println("Sort skipped: Sensor node ESP-NOW link is not ready");
     return;
   }
@@ -164,16 +200,18 @@ void sendSort(uint8_t bin) {
     return;
   }
   if (++sortSequence == 0) ++sortSequence;
-  const uint8_t request[] = {sortSequence, bin};
-  sortReply.store(0);
-  const esp_err_t result = esp_now_send(peerMac, request, sizeof(request));
-  if (result != ESP_OK) {
-    Serial.printf("Sort send failed: %s\n", esp_err_to_name(result));
-    return;
-  }
   awaitingSort = sortSequence;
-  sortSentAt = millis();
-  Serial.printf("Sort: Bin %u command queued, waiting for Sensor node\n", static_cast<unsigned>(bin));
+  pendingSortBin = bin;
+  sortRetryCount = 0;
+  transmitSortPacket(awaitingSort, pendingSortBin);
+  Serial.printf("Sort: Bin %u command queued (seq %u), waiting for Sensor node\n",
+                static_cast<unsigned>(bin), static_cast<unsigned>(awaitingSort));
+}
+
+bool queueYoloJob() {
+  if (!yoloJobs || yoloBusy.load()) return false;
+  const uint8_t trigger = 1;
+  return xQueueSend(yoloJobs, &trigger, 0) == pdTRUE;
 }
 
 void sortYoloResult(const String &label) {
@@ -183,34 +221,148 @@ void sortYoloResult(const String &label) {
     return;
   }
   showLcd("Detected", label.c_str());
+  queueBlynkClassification(label.c_str());
   const uint8_t bin = binForClass(label.c_str());
   if (!bin) {
     Serial.printf("Sort skipped: no unique bin for %s\n", label.c_str());
     return;
   }
   Serial.printf("Sort %s -> Bin %u\n", label.c_str(), static_cast<unsigned>(bin));
-  sendSort(bin);
+  queueSortCommand(bin);
 }
 
-void classifyItem() {
-  setLcdHomeStatus("Reading item...");
-  showLcd("YOLO", "Classifying...");
-  sortYoloResult(runYolo(Serial1));
+void yoloTask(void *) {
+  uint8_t trigger = 0;
+  for (;;) {
+    if (xQueueReceive(yoloJobs, &trigger, portMAX_DELAY) != pdTRUE) continue;
+    yoloBusy.store(true);
+    setLcdHomeStatus("Reading item...");
+    showLcd("YOLO", "Classifying...");
+    String label;
+    if (!cloudTlsMutex || xSemaphoreTake(cloudTlsMutex, portMAX_DELAY) == pdTRUE) {
+      pauseBlynkForTls();
+      label = runYolo(Serial1);
+      if (cloudTlsMutex) xSemaphoreGive(cloudTlsMutex);
+    }
+    yoloBusy.store(false);
+    sortYoloResult(label);
+  }
+}
+
+void espNowTask(void *) {
+  unsigned long lastBlynkTelemetry = 0;
+  for (;;) {
+    if (manualPingRequested.exchange(false)) {
+      pingSensorNode(true);
+    }
+
+    if (!awaitingSort) {
+      uint8_t bin = 0;
+      if (sortCommands && xQueueReceive(sortCommands, &bin, 0) == pdTRUE) {
+        sendSortNow(bin);
+      }
+    }
+
+    if (awaitingSort) {
+      const uint16_t reply = sortReply.exchange(0);
+      if ((reply >> 8) == awaitingSort) {
+        switch (reply & 0xff) {
+          case 1: Serial.println("Sort: Sensor node started servo cycle"); break;
+          case 2: Serial.println("Sort rejected: servo busy"); break;
+          case 3: Serial.println("Sort rejected: bin is reserved"); break;
+          case 4: Serial.println("Sort rejected: servo PWM failed"); break;
+          default: Serial.println("Sort: unexpected reply"); break;
+        }
+        awaitingSort = 0;
+      } else if (millis() - sortSentAt >= sortAckTimeoutMs) {
+        if (sortRetryCount < maxSortRetries && espNowReady.load() &&
+            WiFi.status() == WL_CONNECTED) {
+          ++sortRetryCount;
+          Serial.printf("Sort retry %u/%u for Bin %u (seq %u)\n",
+                        static_cast<unsigned>(sortRetryCount),
+                        static_cast<unsigned>(maxSortRetries),
+                        static_cast<unsigned>(pendingSortBin),
+                        static_cast<unsigned>(awaitingSort));
+          transmitSortPacket(awaitingSort, pendingSortBin);
+        } else {
+          Serial.println("Sort: no command reply from Sensor node after retries; check firmware and node log");
+          awaitingSort = 0;
+        }
+      }
+    }
+
+    SensorReply reply;
+    if (pendingPing && sensorReplies &&
+        xQueueReceive(sensorReplies, &reply, 0) == pdTRUE &&
+        reply.token == pendingPing) {
+      nodeChecked = nodeOnline = true;
+      if (showPingResult) {
+        Serial.println("Sensor node OK (ESP-NOW)");
+        showMeasurements(reply.weightGrams, reply.distanceMm);
+        if (reply.weightGrams == INT32_MIN) Serial.println("Weight: unavailable");
+        else Serial.printf("Weight: %ld g\n", static_cast<long>(reply.weightGrams));
+        for (unsigned i = 0; i < 4; ++i) {
+          const uint16_t mm = reply.distanceMm[i];
+          if (mm == UINT16_MAX) continue;
+          if (mm == 0) {
+            Serial.printf("Bin %u: invalid echo\n", i + 1);
+          } else {
+            Serial.printf("Bin %u: %.1f cm\n", i + 1, mm / 10.0);
+          }
+        }
+      }
+      reportDumpStatus(reply.dumpStatus);
+      const unsigned long now = millis();
+      if (lastBlynkTelemetry == 0 || now - lastBlynkTelemetry >= blynkTelemetryIntervalMs) {
+        lastBlynkTelemetry = now;
+        queueBlynkTelemetry(reply.distanceMm, lightLux.load());
+      }
+      pendingPing = 0;
+      if (reply.readyItemId && reply.readyItemId != lastCapturedItem &&
+          millis() - pingStarted < 1000 && tlsClockReady() &&
+          WiFi.status() == WL_CONNECTED && !awaitingSort && !yoloBusy.load()) {
+        if (queueYoloJob()) {
+          lastCapturedItem = reply.readyItemId;
+          yoloPending.store(false);
+          Serial.printf("YOLO auto: stable item (%ld g)\n", static_cast<long>(reply.weightGrams));
+        }
+      }
+    } else if (pendingPing && millis() - pingStarted >= 1000) {
+      nodeChecked = true;
+      nodeOnline = false;
+      if (showPingResult) {
+        showLcd("Sensor node", "No reply");
+        Serial.println("Sensor node ESP-NOW TIMEOUT");
+      }
+      pendingPing = 0;
+    }
+
+    updateHomeStatus();
+
+    if (!pendingPing && !awaitingSort && millis() - lastNodeProbe >= 1000) {
+      pingSensorNode(false);
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
 }
 
 void showEnvironmentSensors() {
+  const float temp = temperatureC.load();
+  const float hum = humidityPercent.load();
+  const float lux = lightLux.load();
   char top[17];
   char bottom[17];
-  if (isfinite(temperatureC) && isfinite(humidityPercent)) {
-    snprintf(top, sizeof(top), "T:%.0fC H:%.0f%%", temperatureC, humidityPercent);
-    Serial.printf("DHT11: %.1f C, %.1f %% RH\n", temperatureC, humidityPercent);
+  if (isfinite(temp) && isfinite(hum)) {
+    snprintf(top, sizeof(top), "T:%.0fC H:%.0f%%", temp, hum);
+    Serial.printf("DHT11: %.1f C, %.1f %% RH\n", temp, hum);
   } else {
     snprintf(top, sizeof(top), "DHT11: --");
     Serial.println("DHT11: unavailable");
   }
-  if (isfinite(lightLux)) {
-    snprintf(bottom, sizeof(bottom), "Light: %.0f lx", lightLux);
-    Serial.printf("BH1750: %.1f lx\n", lightLux);
+  if (isfinite(lux)) {
+    snprintf(bottom, sizeof(bottom), "Light: %.0f lx", lux);
+    Serial.printf("BH1750: %.1f lx\n", lux);
   } else {
     snprintf(bottom, sizeof(bottom), "Light: --");
     Serial.println("BH1750: unavailable");
@@ -219,6 +371,10 @@ void showEnvironmentSensors() {
 }
 
 void checkLink(HardwareSerial &link, char expected, const char *name) {
+  if (yoloBusy.load()) {
+    Serial.println("Camera busy with YOLO capture");
+    return;
+  }
   while (link.read() >= 0) {
     // Discard bytes left over from a previous attempt.
   }
@@ -231,7 +387,7 @@ void checkLink(HardwareSerial &link, char expected, const char *name) {
       Serial.println(" OK");
       return;
     }
-    delay(1);
+    vTaskDelay(pdMS_TO_TICKS(1));
   }
 
   Serial.print(name);
@@ -240,13 +396,29 @@ void checkLink(HardwareSerial &link, char expected, const char *name) {
 
 void setup() {
   Serial.begin(115200);
+  if (!initI2cMutex()) Serial.println("I2C mutex allocation failed");
   const bool i2cReady = Wire.begin(21, 22, 100000);
   if (!i2cReady) Serial.println("I2C startup failed");
+
+  sensorReplies = xQueueCreate(1, sizeof(SensorReply));
+  sortCommands = xQueueCreate(4, sizeof(uint8_t));
+  yoloJobs = xQueueCreate(1, sizeof(uint8_t));
+
   beginEnvironmentSensors(i2cReady);
   if (i2cReady) beginLcd();
+  beginBlynkCloud();
+
   Serial1.setRxBufferSize(4096);
   Serial1.begin(115200, SERIAL_8N1, 27, 26);
   Serial1.setTimeout(6000);
+
+  if (xTaskCreate(espNowTask, "espnow", 4096, nullptr, 3, nullptr) != pdPASS) {
+    Serial.println("ESP-NOW task could not start");
+  }
+  if (xTaskCreate(yoloTask, "yolo", 12288, nullptr, 1, nullptr) != pdPASS) {
+    Serial.println("YOLO task could not start");
+  }
+
   Serial.println("n: Read bin distances, c: Camera UART, y: Capture and run YOLO");
   Serial.println("s: Test Bin 1 servo cycle over ESP-NOW");
   Serial.println("e: Temperature, humidity and light");
@@ -266,7 +438,6 @@ void setup() {
 
 void loop() {
   startTlsClockSync();
-  updateEnvironmentSensors();
 #if __has_include("OtaSecrets.h")
   if (wifiSsid[0] && otaPassword[0] && WiFi.status() == WL_CONNECTED) {
     if (!otaReady) {
@@ -281,98 +452,44 @@ void loop() {
   }
 #endif
   startEspNow();
-  if (awaitingSort) {
-    const uint16_t reply = sortReply.exchange(0);
-    if ((reply >> 8) == awaitingSort) {
-      switch (reply & 0xff) {
-        case 1: Serial.println("Sort: Sensor node started servo cycle"); break;
-        case 2: Serial.println("Sort rejected: servo busy"); break;
-        case 3: Serial.println("Sort rejected: bin is reserved"); break;
-        case 4: Serial.println("Sort rejected: servo PWM failed"); break;
-        default: Serial.println("Sort: unexpected reply"); break;
-      }
-      awaitingSort = 0;
-    } else if (millis() - sortSentAt >= 1000) {
-      Serial.println("Sort: no command reply from Sensor node; check firmware and node log");
-      awaitingSort = 0;
-    }
-  }
-  SensorReply reply;
-  if (pendingPing && xQueueReceive(sensorReplies, &reply, 0) == pdTRUE &&
-      reply.token == pendingPing) {
-    nodeChecked = nodeOnline = true;
-    if (showPingResult) {
-      Serial.println("Sensor node OK (ESP-NOW)");
-      showMeasurements(reply.weightGrams, reply.distanceMm);
-      if (reply.weightGrams == INT32_MIN) Serial.println("Weight: unavailable");
-      else Serial.printf("Weight: %ld g\n", static_cast<long>(reply.weightGrams));
-      for (unsigned i = 0; i < 4; ++i) {
-        const uint16_t mm = reply.distanceMm[i];
-        if (mm == UINT16_MAX) continue;
-        if (mm == 0) {
-          Serial.printf("Bin %u: invalid echo\n", i + 1);
-        } else {
-          Serial.printf("Bin %u: %.1f cm\n", i + 1, mm / 10.0);
-        }
-      }
-    }
-    reportDumpStatus(reply.dumpStatus);
-    pendingPing = 0;
-    if (reply.readyItemId && reply.readyItemId != lastCapturedItem &&
-        millis() - pingStarted < 1000 && tlsClockReady() &&
-        WiFi.status() == WL_CONNECTED && !awaitingSort) {
-      lastCapturedItem = reply.readyItemId;
-      yoloPending = false;
-      Serial.printf("YOLO auto: stable item (%ld g)\n", static_cast<long>(reply.weightGrams));
-      classifyItem();
-    }
-  } else if (pendingPing && millis() - pingStarted >= 1000) {
-    nodeChecked = true;
-    nodeOnline = false;
-    if (showPingResult) {
-      showLcd("Sensor node", "No reply");
-      Serial.println("Sensor node ESP-NOW TIMEOUT");
-    }
-    pendingPing = 0;
-  }
-  updateHomeStatus();
-  if (yoloPending) {
+
+  if (yoloPending.load()) {
     if (WiFi.status() != WL_CONNECTED || millis() - yoloRequestedAt >= 12000) {
-      yoloPending = false;
+      yoloPending.store(false);
       Serial.println("YOLO canceled: clock sync timed out or Wi-Fi disconnected");
-    } else if (tlsClockReady() && !awaitingSort) {
-      yoloPending = false;
-      classifyItem();
+    } else if (tlsClockReady() && !yoloBusy.load()) {
+      yoloPending.store(false);
+      queueYoloJob();
     }
   }
+
   switch (Serial.read()) {
     case 'e':
       showEnvironmentSensors();
       break;
     case 's':
-      sendSort(1);
+      queueSortCommand(1);
       break;
     case 'y':
-      if (yoloPending || awaitingSort) break;
+      if (yoloPending.load() || yoloBusy.load()) break;
       if (WiFi.status() != WL_CONNECTED) {
         Serial.println("YOLO: Wi-Fi is disconnected");
       } else if (tlsClockReady()) {
-        classifyItem();
+        queueYoloJob();
       } else {
-        yoloPending = true;
+        yoloPending.store(true);
         yoloRequestedAt = millis();
         showLcd("YOLO", "Syncing clock...");
         Serial.println("YOLO queued: starting automatically when the clock is ready");
       }
       break;
     case 'n':
-      pingSensorNode(true);
+      manualPingRequested.store(true);
       break;
     case 'c':
       checkLink(Serial1, 'C', "Camera");
       break;
   }
-  if (!pendingPing && !awaitingSort && millis() - lastNodeProbe >= 1000) {
-    pingSensorNode(false);
-  }
+
+  vTaskDelay(pdMS_TO_TICKS(10));
 }
