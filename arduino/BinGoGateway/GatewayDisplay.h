@@ -80,7 +80,7 @@ inline void beginLcd() {
     }
     if (!found) continue;
     lcdPages = xQueueCreate(1, sizeof(LcdPage));
-    if (!lcdPages || xTaskCreate(lcdTask, "lcd", 3072, nullptr, 2, nullptr) != pdPASS) {
+    if (!lcdPages || xTaskCreatePinnedToCore(lcdTask, "lcd", 3072, nullptr, 2, nullptr, 1) != pdPASS) {
       if (lcdPages) vQueueDelete(lcdPages);
       lcdPages = nullptr;
       Serial.println("LCD: display task could not start");

@@ -201,6 +201,7 @@ inline int cloudPost(const char *path, const char *body) {
   esp_http_client_handle_t client = esp_http_client_init(&config);
   if (!client) return -1;
   esp_http_client_set_header(client, "Content-Type", "application/json");
+  esp_http_client_set_header(client, "Connection", "close");
   esp_http_client_set_header(client, "x-device-key", cloudDeviceKey);
   esp_http_client_set_post_field(client, body, strlen(body));
   const esp_err_t result = esp_http_client_perform(client);
@@ -327,7 +328,7 @@ inline void beginCloudUploads() {
     return;
   }
   cloudItems = xQueueCreate(cloudItemQueueSize, sizeof(CloudItem));
-  if (!cloudItems || xTaskCreate(cloudTask, "cloud", 6144, nullptr, 1, nullptr) != pdPASS) {
+  if (!cloudItems || xTaskCreatePinnedToCore(cloudTask, "cloud", 6144, nullptr, 1, nullptr, 1) != pdPASS) {
     Serial.println("Cloud uploads: task could not start");
     return;
   }

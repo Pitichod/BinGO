@@ -21,7 +21,7 @@ constexpr char multipartHead[] =
     "--BinGoJPEG\r\nContent-Disposition: form-data; name=\"file\"; filename=\"image.jpg\"\r\n"
     "Content-Type: image/jpeg\r\n\r\n";
 constexpr char multipartTail[] = "\r\n--BinGoJPEG--\r\n";
-constexpr size_t maxJpegBytes = 48 * 1024;
+constexpr size_t maxJpegBytes = 24 * 1024;
 uint8_t yoloBody[sizeof(multipartHead) - 1 + maxJpegBytes + sizeof(multipartTail) - 1];
 
 // Last outcome for cloud telemetry. cameraFault: the camera did not deliver a valid JPEG.
@@ -133,30 +133,41 @@ inline String runYolo(HardwareSerial &camera) {
   memcpy(jpeg + length, multipartTail, sizeof(multipartTail) - 1);
   const String authorization = String("Bearer ") + yoloApiKey;
 
-  esp_http_client_config_t config = {};
-  config.url = yoloUrl;
-  config.method = HTTP_METHOD_POST;
-  config.crt_bundle_attach = esp_crt_bundle_attach;
-  config.timeout_ms = 25000;
-  config.disable_auto_redirect = true;
+  esp_err_t result = ESP_FAIL;
+  int status = 0;
   YoloResponse response;
-  config.event_handler = collectYoloResponse;
-  config.user_data = &response;
-  esp_http_client_handle_t client = esp_http_client_init(&config);
-  if (!client) {
-    Serial.println("YOLO: HTTP client init failed");
-    return {};
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    response = {};
+    esp_http_client_config_t config = {};
+    config.url = yoloUrl;
+    config.method = HTTP_METHOD_POST;
+    config.crt_bundle_attach = esp_crt_bundle_attach;
+    config.timeout_ms = 12000;
+    config.disable_auto_redirect = true;
+    config.event_handler = collectYoloResponse;
+    config.user_data = &response;
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) {
+      Serial.println("YOLO: HTTP client init failed");
+      yoloLastError = "YOLO init failed";
+      return {};
+    }
+    esp_http_client_set_header(client, "Authorization", authorization.c_str());
+    esp_http_client_set_header(client, "Accept-Encoding", "identity");
+    esp_http_client_set_header(client, "Connection", "close");
+    esp_http_client_set_header(client, "Content-Type", "multipart/form-data; boundary=BinGoJPEG");
+    esp_http_client_set_post_field(client, reinterpret_cast<const char *>(yoloBody),
+                                  sizeof(multipartHead) - 1 + length + sizeof(multipartTail) - 1);
+    Serial.printf("YOLO: sending %u bytes (attempt %d, maxHeap=%u)\n",
+                  length, attempt + 1, static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    result = esp_http_client_perform(client);
+    status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    Serial.printf("\nYOLO HTTP %d (%s)\n", status, esp_err_to_name(result));
+    if (result == ESP_OK && status == 200) break;
+    if (result == ESP_OK && status >= 400 && status < 500) break;
+    vTaskDelay(pdMS_TO_TICKS(300));
   }
-  esp_http_client_set_header(client, "Authorization", authorization.c_str());
-  esp_http_client_set_header(client, "Accept-Encoding", "identity");
-  esp_http_client_set_header(client, "Content-Type", "multipart/form-data; boundary=BinGoJPEG");
-  esp_http_client_set_post_field(client, reinterpret_cast<const char *>(yoloBody),
-                                sizeof(multipartHead) - 1 + length + sizeof(multipartTail) - 1);
-  Serial.printf("YOLO: sending %u bytes\n", length);
-  const esp_err_t result = esp_http_client_perform(client);
-  const int status = esp_http_client_get_status_code(client);
-  esp_http_client_cleanup(client);
-  Serial.printf("\nYOLO HTTP %d (%s)\n", status, esp_err_to_name(result));
   if (result != ESP_OK || status != 200) {
     if (result != ESP_OK) {
       snprintf(yoloErrorBuf, sizeof(yoloErrorBuf), "YOLO %s", esp_err_to_name(result));

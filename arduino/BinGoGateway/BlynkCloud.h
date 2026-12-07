@@ -67,7 +67,7 @@ struct CloudRecord {
   char detail[48] = {};
 };
 
-constexpr size_t kCloudBufferCapacity = 32;
+constexpr size_t kCloudBufferCapacity = 16;
 inline CloudRecord cloudRing[kCloudBufferCapacity];
 inline size_t cloudRingHead = 0;
 inline size_t cloudRingCount = 0;
@@ -131,7 +131,8 @@ inline void queueBlynkEvent(const char *code, const char *description) {
 
 inline void pauseBlynkForTls() {
 #ifdef BINGO_USE_BLYNK_SSL
-  if (blynkConfigured() && Blynk.connected()) {
+  if (blynkConfigured()) {
+    // Always disconnect even if state == CONNECTING so _blynkWifiClient releases its TLS heap.
     Blynk.disconnect();
     blynkNeedReconnect = true;
   }
@@ -190,7 +191,10 @@ inline void blynkTask(void *) {
     bool connectFailed = false;
     if (blynkNeedReconnect || !Blynk.connected()) {
       blynkNeedReconnect = false;
-      if (!Blynk.connect(2000)) {
+      _blynkWifiClient.setTimeout(3);
+      if (!Blynk.connect(3000)) {
+        // Ensure any partially-open TLS session is torn down immediately.
+        Blynk.disconnect();
         connectFailed = true;
         Serial.printf("BLYNK reconnect failed (freeHeap=%u, maxBlock=%u)\n",
                       static_cast<unsigned>(ESP.getFreeHeap()),
@@ -241,7 +245,7 @@ inline void beginBlynkCloud() {
   cloudRingMutex = xSemaphoreCreateMutex();
   Blynk.config(BLYNK_AUTH_TOKEN, BLYNK_SERVER);
   if (!cloudRingMutex ||
-      xTaskCreate(blynkTask, "blynk", 6144, nullptr, 1, &blynkTaskHandle) != pdPASS) {
+      xTaskCreatePinnedToCore(blynkTask, "blynk", 6144, nullptr, 1, &blynkTaskHandle, 1) != pdPASS) {
     Serial.println("BLYNK: publisher task could not start");
     return;
   }

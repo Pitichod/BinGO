@@ -454,10 +454,10 @@ void setup() {
   Serial1.begin(115200, SERIAL_8N1, 27, 26);
   Serial1.setTimeout(6000);
 
-  if (xTaskCreate(espNowTask, "espnow", 4096, nullptr, 3, nullptr) != pdPASS) {
+  if (xTaskCreatePinnedToCore(espNowTask, "espnow", 4096, nullptr, 3, nullptr, 1) != pdPASS) {
     Serial.println("ESP-NOW task could not start");
   }
-  if (xTaskCreate(yoloTask, "yolo", 8192, nullptr, 2, nullptr) != pdPASS) {
+  if (xTaskCreatePinnedToCore(yoloTask, "yolo", 8192, nullptr, 2, nullptr, 1) != pdPASS) {
     Serial.println("YOLO task could not start");
   }
 

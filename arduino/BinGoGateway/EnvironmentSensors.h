@@ -9,6 +9,9 @@
 #include "BH1750Driver.h"
 #include "I2cBus.h"
 
+extern std::atomic<bool> yoloBusy;
+extern std::atomic<bool> otaInProgress;
+
 constexpr uint8_t dhtDataPin = 23;
 constexpr uint8_t lightAddress = BH1750Driver::defaultAddress;
 constexpr unsigned long environmentReadMs = 2500;
@@ -35,7 +38,10 @@ inline void readEnvironmentOnce() {
 
 inline void environmentSensorTask(void *) {
   for (;;) {
-    readEnvironmentOnce();
+    // DHT11 uses InterruptLock (disables interrupts while bit-banging); skip during YOLO/OTA.
+    if (!yoloBusy.load() && !otaInProgress.load()) {
+      readEnvironmentOnce();
+    }
     vTaskDelay(pdMS_TO_TICKS(environmentReadMs));
   }
 }
@@ -53,7 +59,7 @@ inline void beginEnvironmentSensors(bool i2cReady) {
     }
     Serial.println(lightReady ? "BH1750 ready at 0x23" : "BH1750: no reply at 0x23");
   }
-  if (xTaskCreate(environmentSensorTask, "env", 3072, nullptr, 1, nullptr) != pdPASS) {
+  if (xTaskCreatePinnedToCore(environmentSensorTask, "env", 3072, nullptr, 1, nullptr, 1) != pdPASS) {
     Serial.println("Environment sensor task could not start");
   }
 }
