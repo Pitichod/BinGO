@@ -25,6 +25,7 @@ class BH1750Driver {
   explicit BH1750Driver(uint8_t address = defaultAddress, TwoWire &bus = Wire)
       : address_(address), bus_(bus) {}
 
+  // Initialize the sensor, measurement time register, and selected operating mode.
   bool begin(Mode mode = Mode::ContHighRes, uint8_t mtreg = defaultMtreg) {
     ready_ = false;
     if (!powerOn()) return false;
