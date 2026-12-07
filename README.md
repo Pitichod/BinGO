@@ -6,7 +6,7 @@ BinGO is an ESP32 smart waste sorter. It waits for an item to settle on the weig
 | --- | --- |
 | [Sensor node](arduino/BinGoSensorNode/BinGoSensorNode.ino) | ESP32 Dev Module, HX711 with a 5 kg load cell, two HC-SR04 distance sensors (interrupt-driven ECHO, pins reserved for two more), and two MG996R servos. |
 | [Gateway](arduino/BinGoGateway/BinGoGateway.ino) | ESP32 Dev Module, 16×2 I²C LCD, DHT11, and BH1750FVI (custom low-level I²C driver). Runs 6 FreeRTOS tasks pinned to Core 1 for ESP-NOW telemetry/retries, LCD UI, environment sensing, YOLO HTTPS inference, Blynk TLS telemetry with store-and-forward buffering, and SmartBin HTTPS dashboard uploads. |
-| [Camera](arduino/BinGoCamera/BinGoCamera.ino) | AI Thinker ESP32-CAM with OV3660 (`FRAMESIZE_QVGA`, flash disabled by default to avoid brownout on shared 5 V power). Sends CRC32-verified JPEGs (≤ 24 KB) to the gateway over UART. |
+| [Camera](arduino/BinGoCamera/BinGoCamera.ino) | AI Thinker ESP32-CAM with OV3660 (`FRAMESIZE_QVGA`, onboard flash enabled with `digitalWrite` + `WIFI_POWER_11dBm`). Sends CRC32-verified JPEGs (≤ 24 KB) to the gateway over UART. |
 
 ## Embedded Engineering Highlights (6 Items Implemented)
 
@@ -71,4 +71,4 @@ For an automatic run, place one item on the tray and let it settle. The gateway 
 - [BinClasses.h](arduino/BinGoGateway/BinClasses.h) maps YOLO labels for the 2-compartment layout on the Home rotation axis: **Bin 1 (Recycle)** = `plastic`, `glass`, `metal`, `paper`; **Bin 3 (General, opposite tilt)** = `general`, `organic`.
 - [ItemTrigger.h](arduino/BinGoSensorNode/ItemTrigger.h) controls minimum item weight, settling time, and re-arm conditions.
 - [BinGoSensorNode.ino](arduino/BinGoSensorNode/BinGoSensorNode.ino) holds the servo angles, `maxDumpRetries`, and the number of fitted distance sensors.
-- [BinGoCamera.ino](arduino/BinGoCamera/BinGoCamera.ino) holds `useFlash` (default `false` for shared 5 V power; set `true` only with a dedicated 5 V ≥ 1 A supply).
+- [BinGoCamera.ino](arduino/BinGoCamera/BinGoCamera.ino) holds `useFlash` (default `true` using plain `digitalWrite` on 5 V supply with `WIFI_POWER_11dBm`).

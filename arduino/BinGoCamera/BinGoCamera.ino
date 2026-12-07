@@ -3,7 +3,7 @@
 #include <esp_rom_crc.h>
 
 constexpr int flashPin = 4;
-constexpr bool useFlash = false;
+constexpr bool useFlash = true;
 bool cameraReady = false;
 
 void setFlash(bool on) {
