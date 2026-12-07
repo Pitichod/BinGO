@@ -72,6 +72,7 @@ DumpStatus nodeDumpStatus = DumpStatus::Normal;
 
 void reportDumpStatus(DumpStatus status);
 
+// ESP-NOW receive callback for sort ACKs and sensor telemetry replies from the sensor node.
 void receivePing(const esp_now_recv_info_t *info, const uint8_t *data, int length) {
   if (memcmp(info->src_addr, peerMac, sizeof(peerMac)) != 0) return;
   if (length == 2) sortReply.store((uint16_t(data[0]) << 8) | data[1]);
@@ -80,6 +81,7 @@ void receivePing(const esp_now_recv_info_t *info, const uint8_t *data, int lengt
   }
 }
 
+// Initializes ESP-NOW once Wi-Fi connects and registers the sensor node peer.
 void startEspNow() {
   static bool attempted = false;
   if (attempted || WiFi.status() != WL_CONNECTED) return;
@@ -104,6 +106,7 @@ void startEspNow() {
   if (!ready) showLcd("ESP-NOW", "Startup error");
 }
 
+// Sends a ping token over ESP-NOW to poll distances, weight, ready item ID, and dump status.
 void pingSensorNode(bool showResult) {
   if (!espNowReady.load() || WiFi.status() != WL_CONNECTED) {
     if (showResult) Serial.println("Sensor node ESP-NOW link is not ready");
@@ -128,6 +131,7 @@ void pingSensorNode(bool showResult) {
   showPingResult = showResult;
 }
 
+// Updates the LCD home screen status text based on current system, network, and dump states.
 void updateHomeStatus() {
   if (WiFi.status() != WL_CONNECTED) {
     nodeChecked = nodeOnline = false;
@@ -148,6 +152,7 @@ void updateHomeStatus() {
   else setLcdHomeStatus("Ready to sort");
 }
 
+// Converts a DumpStatus enum value into a display/telemetry string.
 const char *dumpStatusLabel(DumpStatus status) {
   switch (status) {
     case DumpStatus::Retrying: return "Retrying";
@@ -159,6 +164,7 @@ const char *dumpStatusLabel(DumpStatus status) {
   return "Normal";
 }
 
+// Handles dump status changes by logging alerts, updating the LCD, and notifying Blynk.
 void reportDumpStatus(DumpStatus status) {
   if (status == nodeDumpStatus) return;
   nodeDumpStatus = status;
@@ -186,6 +192,7 @@ void reportDumpStatus(DumpStatus status) {
   queueBlynkTelemetry(emptyDist, NAN, NAN, NAN, INT32_MIN, dumpStatusLabel(status));
 }
 
+// Enqueues a bin number (1-4) for espNowTask to send to the sensor node.
 void queueSortCommand(uint8_t bin) {
   if (!sortCommands || bin < 1 || bin > 4) return;
   if (xQueueSend(sortCommands, &bin, 0) != pdTRUE) {
@@ -193,6 +200,7 @@ void queueSortCommand(uint8_t bin) {
   }
 }
 
+// Transmits a 2-byte [seq, bin] sort packet over ESP-NOW and records the send time.
 void transmitSortPacket(uint8_t seq, uint8_t bin) {
   const uint8_t request[] = {seq, bin};
   sortReply.store(0);
@@ -203,6 +211,7 @@ void transmitSortPacket(uint8_t seq, uint8_t bin) {
   sortSentAt = millis();
 }
 
+// Assigns a sequence number, sends a sort command immediately, and tracks it for cloud logging.
 void sendSortNow(uint8_t bin) {
   if (!espNowReady.load() || WiFi.status() != WL_CONNECTED) {
     Serial.println("Sort skipped: Sensor node ESP-NOW link is not ready");
@@ -223,12 +232,14 @@ void sendSortNow(uint8_t bin) {
                 static_cast<unsigned>(bin), static_cast<unsigned>(awaitingSort));
 }
 
+// Triggers a YOLO capture-and-classify job if no YOLO request is currently running.
 bool queueYoloJob() {
   if (!yoloJobs || yoloBusy.load()) return false;
   const uint8_t trigger = 1;
   return xQueueSend(yoloJobs, &trigger, 0) == pdTRUE;
 }
 
+// Maps a YOLO class label to a target bin, updates LCD/cloud/Blynk, and queues the sort command.
 void sortYoloResult(const String &label) {
   if (label.isEmpty()) {
     char errCopy[32];
@@ -254,6 +265,7 @@ void sortYoloResult(const String &label) {
   queueSortCommand(bin);
 }
 
+// FreeRTOS task that captures a camera photo over UART, runs YOLO HTTPS inference, and triggers sorting.
 void yoloTask(void *) {
   uint8_t trigger = 0;
   for (;;) {
@@ -274,6 +286,7 @@ void yoloTask(void *) {
   }
 }
 
+// FreeRTOS task handling ESP-NOW polling, auto-YOLO on settled items, sort retries/ACKs, and Blynk telemetry.
 void espNowTask(void *) {
   unsigned long lastBlynkTelemetry = 0;
   uint16_t lastDistanceMm[4] = {0, 0, 0, 0};
@@ -391,6 +404,7 @@ void espNowTask(void *) {
   }
 }
 
+// Reads cached DHT11 and BH1750 values and outputs them to Serial and the LCD.
 void showEnvironmentSensors() {
   const float temp = temperatureC.load();
   const float hum = humidityPercent.load();
@@ -414,6 +428,7 @@ void showEnvironmentSensors() {
   showLcd(top, bottom);
 }
 
+// Pings a UART link with '?' and waits for the expected reply byte to verify connectivity.
 void checkLink(HardwareSerial &link, char expected, const char *name) {
   if (yoloBusy.load()) {
     Serial.println("Camera busy with YOLO capture");
@@ -438,6 +453,7 @@ void checkLink(HardwareSerial &link, char expected, const char *name) {
   Serial.println(" TIMEOUT");
 }
 
+// Initializes Serial, I2C, FreeRTOS queues/tasks, sensors, LCD, cloud clients, camera UART, and Wi-Fi.
 void setup() {
   Serial.begin(115200);
   if (!initI2cMutex()) Serial.println("I2C mutex allocation failed");
@@ -482,6 +498,7 @@ void setup() {
 #endif
 }
 
+// Runs NTP clock sync, ArduinoOTA handling, ESP-NOW startup, deferred YOLO starts, and Serial commands.
 void loop() {
   startTlsClockSync();
 #if __has_include("OtaSecrets.h")
