@@ -66,6 +66,7 @@ unsigned long sortSentAt = 0;
 std::atomic<bool> yoloPending{false};
 unsigned long yoloRequestedAt = 0;
 std::atomic<bool> yoloBusy{false};
+std::atomic<bool> otaInProgress{false};
 uint32_t lastCapturedItem = 0;
 DumpStatus nodeDumpStatus = DumpStatus::Normal;
 
@@ -484,11 +485,14 @@ void loop() {
       ArduinoOTA.setHostname(otaHostname);
       ArduinoOTA.setPassword(otaPassword);
       ArduinoOTA.onStart([]() {
+        otaInProgress.store(true);
         if (cloudTlsMutex && xSemaphoreTake(cloudTlsMutex, pdMS_TO_TICKS(2000)) == pdTRUE) {
           pauseBlynkForTls();
           xSemaphoreGive(cloudTlsMutex);
         }
       });
+      ArduinoOTA.onError([](ota_error_t) { otaInProgress.store(false); });
+      ArduinoOTA.onEnd([]() { otaInProgress.store(false); });
       ArduinoOTA.begin();
       otaReady = true;
       Serial.printf("OTA READY %s at ", otaHostname);

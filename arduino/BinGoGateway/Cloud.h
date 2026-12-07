@@ -26,6 +26,7 @@
 
 // Defined in BinGoGateway.ino.
 extern std::atomic<bool> yoloBusy;
+extern std::atomic<bool> otaInProgress;
 extern QueueHandle_t yoloJobs;
 
 constexpr unsigned long cloudTelemetryIntervalMs = 30000;
@@ -295,7 +296,8 @@ inline void cloudTask(void *) {
   static char body[512];
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(500));
-    if (WiFi.status() != WL_CONNECTED || !tlsClockReady() || cloudYoloWaiting()) continue;
+    if (WiFi.status() != WL_CONNECTED || !tlsClockReady() ||
+        cloudYoloWaiting() || otaInProgress.load()) continue;
 
     if (!haveItem) haveItem = xQueueReceive(cloudItems, &item, 0) == pdTRUE;
     if (haveItem) {

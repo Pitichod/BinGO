@@ -23,6 +23,7 @@
 
 // Shared mutex so YOLO HTTPS and Blynk TLS do not run concurrent mbedTLS sessions.
 extern std::atomic<bool> yoloBusy;
+extern std::atomic<bool> otaInProgress;
 inline SemaphoreHandle_t cloudTlsMutex = nullptr;
 inline bool blynkNeedReconnect = false;
 inline std::atomic<bool> blynkCaptureRequested{false};
@@ -177,7 +178,8 @@ inline bool flushOneCloudRecord(const CloudRecord &rec) {
 inline void blynkTask(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
-    if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1704067200 || yoloBusy.load()) {
+    if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1704067200 ||
+        yoloBusy.load() || otaInProgress.load()) {
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
     }
