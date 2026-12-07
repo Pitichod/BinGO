@@ -125,6 +125,7 @@ inline String runYolo(HardwareSerial &camera) {
     return {};
   }
 
+  // Discard leftover camera data so the next response starts with a fresh JPEG header.
   while (camera.read() >= 0) {}
   camera.write('P');
   char header[32] = {};
