@@ -231,7 +231,10 @@ bool queueYoloJob() {
 
 void sortYoloResult(const String &label) {
   if (label.isEmpty()) {
-    const char *reason = yoloLastError ? yoloLastError : "No object";
+    char errCopy[32];
+    bool camFault = false;
+    copyYoloError(errCopy, sizeof(errCopy), camFault);
+    const char *reason = errCopy[0] ? errCopy : "No object";
     showLcd("YOLO", reason);
     queueBlynkClassification(reason);
     Serial.printf("Sort skipped: %s\n", reason);

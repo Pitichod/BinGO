@@ -4,11 +4,12 @@
 #include <initializer_list>
 
 // Use the exact class names returned by YOLO. A class belongs in one bin only.
+// 2-compartment layout on the Home rotation axis: Bin 1 = Recycle, Bin 3 = General (opposite tilt).
 constexpr std::initializer_list<const char *> binClasses[] = {
-    {"plastic"},  // Bin 1
-    {},                      // Bin 2
-    {"general","metal", "paper","organic"},     // Bin 3
-    {},                      // Bin 4
+    {"plastic", "glass", "metal", "paper"},  // Bin 1 (Recycle)
+    {},                                      // Bin 2 (unused)
+    {"general", "organic"},                  // Bin 3 (General)
+    {},                                      // Bin 4 (unused)
 };
  
 inline uint8_t binForClass(const char *name) {

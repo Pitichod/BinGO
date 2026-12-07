@@ -56,7 +56,7 @@ void sendPhoto() {
     }
     setFlash(false);
   }
-  if (!frame || frame->len < 4 || frame->len > 48 * 1024) {
+  if (!frame || frame->len < 4 || frame->len > 24 * 1024) {
     Serial1.println("ERR");
   } else {
     const auto crc = esp_rom_crc32_le(0, frame->buf, frame->len);

@@ -25,10 +25,32 @@ constexpr size_t maxJpegBytes = 24 * 1024;
 uint8_t yoloBody[sizeof(multipartHead) - 1 + maxJpegBytes + sizeof(multipartTail) - 1];
 
 // Last outcome for cloud telemetry. cameraFault: the camera did not deliver a valid JPEG.
+inline portMUX_TYPE yoloErrMux = portMUX_INITIALIZER_UNLOCKED;
 const char *yoloLastError = nullptr;
 char yoloErrorBuf[32] = {};
 bool yoloCameraFault = false;
 float yoloLastScore = 0;
+
+inline void setYoloError(const char *msg, bool cameraFault) {
+  portENTER_CRITICAL(&yoloErrMux);
+  yoloCameraFault = cameraFault;
+  if (msg && msg[0]) {
+    snprintf(yoloErrorBuf, sizeof(yoloErrorBuf), "%.31s", msg);
+    yoloLastError = yoloErrorBuf;
+  } else {
+    yoloErrorBuf[0] = '\0';
+    yoloLastError = nullptr;
+  }
+  portEXIT_CRITICAL(&yoloErrMux);
+}
+
+inline void copyYoloError(char *out, size_t size, bool &cameraFault) {
+  portENTER_CRITICAL(&yoloErrMux);
+  cameraFault = yoloCameraFault;
+  if (yoloLastError && size > 0) snprintf(out, size, "%s", yoloLastError);
+  else if (size > 0) out[0] = '\0';
+  portEXIT_CRITICAL(&yoloErrMux);
+}
 
 inline bool tlsClockReady() {
   return time(nullptr) >= 1704067200;
@@ -113,8 +135,7 @@ inline String runYolo(HardwareSerial &camera) {
       sscanf(header, "JPEG %u %lx", &length, &crc) != 2 ||
       length < 4 || length > maxJpegBytes) {
     Serial.println("YOLO: no valid JPEG header from camera");
-    yoloCameraFault = true;
-    yoloLastError = "no JPEG from camera";
+    setYoloError("no JPEG from camera", true);
     return {};
   }
 
@@ -124,11 +145,10 @@ inline String runYolo(HardwareSerial &camera) {
       jpeg[0] != 0xff || jpeg[1] != 0xd8 ||
       jpeg[length - 2] != 0xff || jpeg[length - 1] != 0xd9) {
     Serial.println("YOLO: incomplete or invalid JPEG");
-    yoloCameraFault = true;
-    yoloLastError = "invalid JPEG from camera";
+    setYoloError("invalid JPEG from camera", true);
     return {};
   }
-  yoloCameraFault = false;
+  setYoloError(nullptr, false);
   memcpy(yoloBody, multipartHead, sizeof(multipartHead) - 1);
   memcpy(jpeg + length, multipartTail, sizeof(multipartTail) - 1);
   const String authorization = String("Bearer ") + yoloApiKey;
@@ -149,7 +169,7 @@ inline String runYolo(HardwareSerial &camera) {
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) {
       Serial.println("YOLO: HTTP client init failed");
-      yoloLastError = "YOLO init failed";
+      setYoloError("YOLO init failed", false);
       return {};
     }
     esp_http_client_set_header(client, "Authorization", authorization.c_str());
@@ -169,19 +189,20 @@ inline String runYolo(HardwareSerial &camera) {
     vTaskDelay(pdMS_TO_TICKS(300));
   }
   if (result != ESP_OK || status != 200) {
+    char errMsg[32];
     if (result != ESP_OK) {
-      snprintf(yoloErrorBuf, sizeof(yoloErrorBuf), "YOLO %s", esp_err_to_name(result));
+      snprintf(errMsg, sizeof(errMsg), "YOLO %s", esp_err_to_name(result));
     } else {
-      snprintf(yoloErrorBuf, sizeof(yoloErrorBuf), "YOLO HTTP %d", status);
+      snprintf(errMsg, sizeof(errMsg), "YOLO HTTP %d", status);
     }
-    yoloLastError = yoloErrorBuf;
+    setYoloError(errMsg, false);
     return {};
   }
   if (response.incomplete) {
     Serial.println("YOLO: response too large or memory unavailable");
-    yoloLastError = "YOLO response too large";
+    setYoloError("YOLO response too large", false);
     return {};
   }
-  yoloLastError = nullptr;
+  setYoloError(nullptr, false);
   return bestYoloClass(response.body);
 }

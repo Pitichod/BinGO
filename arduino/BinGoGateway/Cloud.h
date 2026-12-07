@@ -253,7 +253,10 @@ inline void buildTelemetry(char *buf, size_t size) {
   const CloudSnapshot s = cloudSnapshot;
   portEXIT_CRITICAL(&cloudMux);
   const bool fresh = s.nodeOnline && s.replyAt && millis() - s.replyAt < 5000;
-  const bool cameraOk = cloudProbeCamera() && !yoloCameraFault;
+  char yoloError[32];
+  bool camFault = false;
+  copyYoloError(yoloError, sizeof(yoloError), camFault);
+  const bool cameraOk = cloudProbeCamera() && !camFault;
 
   snprintf(buf, size, "{\"bin_id\":\"%s\",\"distance_mm\":[", cloudBinId);
   for (unsigned i = 0; i < 4; ++i) {
@@ -268,12 +271,11 @@ inline void buildTelemetry(char *buf, size_t size) {
   used = strlen(buf);
   snprintf(buf + used, size - used, ",\"dump_status\":\"%s\",\"node_online\":%s,\"camera_ok\":%s",
            dumpNames[s.dumpStatus < 5 ? s.dumpStatus : 0], s.nodeOnline ? "true" : "false", cameraOk ? "true" : "false");
-  const char *yoloError = yoloLastError;
   used = strlen(buf);
   if (!cameraOk) {
     snprintf(buf + used, size - used, ",\"camera_error\":\"%s\"",
-             yoloCameraFault && yoloError ? yoloError : "no reply over UART");
-  } else if (yoloError) {
+             camFault && yoloError[0] ? yoloError : "no reply over UART");
+  } else if (yoloError[0]) {
     snprintf(buf + used, size - used, ",\"yolo_error\":\"%s\"", yoloError);
   }
   used = strlen(buf);

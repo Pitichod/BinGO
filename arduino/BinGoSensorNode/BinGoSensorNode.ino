@@ -313,6 +313,7 @@ void setup() {
 #if __has_include("OtaSecrets.h")
   if (wifiSsid[0] && otaPassword[0]) {
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
     WiFi.setAutoReconnect(true);
     WiFi.begin(wifiSsid, wifiPassword);
     Serial.println("Connecting to Wi-Fi for OTA");
@@ -389,10 +390,14 @@ void loop() {
   }
   const uint32_t token = receivedPing.exchange(0);
   if (token && espNowReady && WiFi.status() == WL_CONNECTED) {
+    static uint16_t cachedDistanceMm[4] = {UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX};
     SensorReply reply{token, {UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX},
                       INT32_MIN, 0, dumpStatus};
     for (uint8_t i = 0; i < distanceSensorCount; ++i) {
-      reply.distanceMm[i] = measureDistance(trigPins[i], echoPins[i]);
+      if (servoPhase == ServoPhase::Idle) {
+        cachedDistanceMm[i] = measureDistance(trigPins[i], echoPins[i]);
+      }
+      reply.distanceMm[i] = cachedDistanceMm[i];
     }
     if (servoPhase == ServoPhase::Idle || servoPhase == ServoPhase::Verify) {
       updateWeight();
