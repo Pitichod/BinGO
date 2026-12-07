@@ -26,6 +26,7 @@ uint8_t yoloBody[sizeof(multipartHead) - 1 + maxJpegBytes + sizeof(multipartTail
 
 // Last outcome for cloud telemetry. cameraFault: the camera did not deliver a valid JPEG.
 const char *yoloLastError = nullptr;
+char yoloErrorBuf[32] = {};
 bool yoloCameraFault = false;
 float yoloLastScore = 0;
 
@@ -136,7 +137,7 @@ inline String runYolo(HardwareSerial &camera) {
   config.url = yoloUrl;
   config.method = HTTP_METHOD_POST;
   config.crt_bundle_attach = esp_crt_bundle_attach;
-  config.timeout_ms = 15000;
+  config.timeout_ms = 25000;
   config.disable_auto_redirect = true;
   YoloResponse response;
   config.event_handler = collectYoloResponse;
@@ -147,6 +148,7 @@ inline String runYolo(HardwareSerial &camera) {
     return {};
   }
   esp_http_client_set_header(client, "Authorization", authorization.c_str());
+  esp_http_client_set_header(client, "Accept-Encoding", "identity");
   esp_http_client_set_header(client, "Content-Type", "multipart/form-data; boundary=BinGoJPEG");
   esp_http_client_set_post_field(client, reinterpret_cast<const char *>(yoloBody),
                                 sizeof(multipartHead) - 1 + length + sizeof(multipartTail) - 1);
@@ -156,7 +158,12 @@ inline String runYolo(HardwareSerial &camera) {
   esp_http_client_cleanup(client);
   Serial.printf("\nYOLO HTTP %d (%s)\n", status, esp_err_to_name(result));
   if (result != ESP_OK || status != 200) {
-    yoloLastError = result != ESP_OK ? "YOLO request failed" : "YOLO HTTP error";
+    if (result != ESP_OK) {
+      snprintf(yoloErrorBuf, sizeof(yoloErrorBuf), "YOLO %s", esp_err_to_name(result));
+    } else {
+      snprintf(yoloErrorBuf, sizeof(yoloErrorBuf), "YOLO HTTP %d", status);
+    }
+    yoloLastError = yoloErrorBuf;
     return {};
   }
   if (response.incomplete) {

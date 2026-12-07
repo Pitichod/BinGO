@@ -379,7 +379,8 @@ void espNowTask(void *) {
                           dumpStatusLabel(nodeDumpStatus));
     }
 
-    if (!pendingPing && !awaitingSort && now - lastNodeProbe >= 1000) {
+    if (!pendingPing && !awaitingSort && !yoloBusy.load() && !otaInProgress.load() &&
+        now - lastNodeProbe >= 1000) {
       pingSensorNode(false);
     }
 
@@ -466,6 +467,7 @@ void setup() {
 #if __has_include("OtaSecrets.h")
   if (wifiSsid[0] && otaPassword[0]) {
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
     WiFi.setAutoReconnect(true);
     WiFi.begin(wifiSsid, wifiPassword);
     Serial.println("Connecting to Wi-Fi for OTA");
