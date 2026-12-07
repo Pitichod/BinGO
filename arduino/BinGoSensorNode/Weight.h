@@ -68,8 +68,8 @@ inline void updateWeight() {
     zeroCounts = averageWeightCounts();
     Serial.println("HX711: automatic tare complete");
   }
-  if (zeroCounts != INT32_MIN) {
-    const float grams = (raw - zeroCounts) / countsPerGram;
+  if (zeroCounts != INT32_MIN && sampleCount == 8) {
+    const float grams = (averageWeightCounts() - zeroCounts) / countsPerGram;
     if (isfinite(grams) && fabsf(grams) <= 10000) itemTrigger.sample(grams, now);
     else itemTrigger.pause();
   }

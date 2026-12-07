@@ -3,10 +3,10 @@
 #include <stdint.h>
 
 // All readings in the settling window must stay within this span.
-constexpr float itemMinGrams = 10;
-constexpr float itemStableSpanGrams = 4;
+constexpr float itemMinGrams = 3.0f;
+constexpr float itemStableSpanGrams = 2.0f;
 constexpr uint32_t itemSettleMs = 1200;
-constexpr float emptyTrayMaxGrams = 5;
+constexpr float emptyTrayMaxGrams = 1.5f;
 constexpr uint32_t emptyTrayHoldMs = 400;
 
 struct ItemTrigger {
