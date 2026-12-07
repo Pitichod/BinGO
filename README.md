@@ -10,7 +10,7 @@ BinGO is an ESP32 smart waste sorter. It waits for an item to settle on the weig
 
 ## Embedded Engineering Highlights
 
-- **RTOS multitasking (E1)**: Gateway runs 6 FreeRTOS tasks with reasoned priorities (`espNowTask` P3, `lcdTask` P2, `environmentSensorTask` P1, `yoloTask` P1, `blynkTask` P1, `cloudTask` P1) communicating via Queues (`sensorReplies`, `sortCommands`, `yoloJobs`, `lcdPages`, `cloudItems`) and Mutexes (`i2cMutex`, `cloudTlsMutex`, `cloudRingMutex`, `cameraUartMutex`).
+- **RTOS multitasking (E1)**: Gateway runs 6 FreeRTOS tasks with reasoned priorities (`espNowTask` P3, `yoloTask` P2, `lcdTask` P2, `environmentSensorTask` P1, `blynkTask` P1, `cloudTask` P1) communicating via Queues (`sensorReplies`, `sortCommands`, `yoloJobs`, `lcdPages`, `cloudItems`) and Mutexes (`i2cMutex`, `cloudTlsMutex`, `cloudRingMutex`, `cameraUartMutex`).
 - **Interrupt-driven I/O (E2)**: Sensor node measures HC-SR04 ECHO pulses via `IRAM_ATTR echoIsr()` (`CHANGE` interrupt + `esp_timer_get_time()`) and deferred processing through `echoDurationQueue` instead of busy-polling `pulseIn()`.
 - **Reliable communication (E4)**: ESP-NOW sort commands use sequence numbers with automatic retry (up to 3 retries) on the gateway and deduplication on the sensor node. Cloud telemetry uses a 32-entry store-and-forward ring buffer in [BlynkCloud.h](arduino/BinGoGateway/BlynkCloud.h) that flushes automatically when Wi-Fi/Blynk reconnects.
 - **Security (E5)**: YOLO API and SmartBin dashboard uploads use HTTPS with root CA verification (`esp_crt_bundle_attach`) and token/key auth; Blynk uses TLS (`BlynkSimpleEsp32_SSL.h`). All secrets (`OtaSecrets.h`, `YoloSecrets.h`, `BlynkSecrets.h`, `CloudSecrets.h`, `EspNowPeer.h`) are excluded via `.gitignore`.

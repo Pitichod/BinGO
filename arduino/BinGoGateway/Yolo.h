@@ -136,7 +136,7 @@ inline String runYolo(HardwareSerial &camera) {
   config.url = yoloUrl;
   config.method = HTTP_METHOD_POST;
   config.crt_bundle_attach = esp_crt_bundle_attach;
-  config.timeout_ms = 35000;
+  config.timeout_ms = 15000;
   config.disable_auto_redirect = true;
   YoloResponse response;
   config.event_handler = collectYoloResponse;

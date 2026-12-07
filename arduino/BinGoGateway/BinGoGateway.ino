@@ -230,8 +230,10 @@ bool queueYoloJob() {
 
 void sortYoloResult(const String &label) {
   if (label.isEmpty()) {
-    showLcd("YOLO", "No valid class");
-    Serial.println("Sort skipped: no valid class");
+    const char *reason = yoloLastError ? yoloLastError : "No object";
+    showLcd("YOLO", reason);
+    queueBlynkClassification(reason);
+    Serial.printf("Sort skipped: %s\n", reason);
     cloudQueueItem("", 0, 0, "no_class");
     return;
   }
@@ -453,7 +455,7 @@ void setup() {
   if (xTaskCreate(espNowTask, "espnow", 4096, nullptr, 3, nullptr) != pdPASS) {
     Serial.println("ESP-NOW task could not start");
   }
-  if (xTaskCreate(yoloTask, "yolo", 8192, nullptr, 1, nullptr) != pdPASS) {
+  if (xTaskCreate(yoloTask, "yolo", 8192, nullptr, 2, nullptr) != pdPASS) {
     Serial.println("YOLO task could not start");
   }
 
@@ -481,6 +483,12 @@ void loop() {
     if (!otaReady) {
       ArduinoOTA.setHostname(otaHostname);
       ArduinoOTA.setPassword(otaPassword);
+      ArduinoOTA.onStart([]() {
+        if (cloudTlsMutex && xSemaphoreTake(cloudTlsMutex, pdMS_TO_TICKS(2000)) == pdTRUE) {
+          pauseBlynkForTls();
+          xSemaphoreGive(cloudTlsMutex);
+        }
+      });
       ArduinoOTA.begin();
       otaReady = true;
       Serial.printf("OTA READY %s at ", otaHostname);
