@@ -17,7 +17,7 @@
 constexpr char multipartHead[] =
     "--BinGoJPEG\r\nContent-Disposition: form-data; name=\"conf\"\r\n\r\n0.25\r\n"
     "--BinGoJPEG\r\nContent-Disposition: form-data; name=\"iou\"\r\n\r\n0.5\r\n"
-    "--BinGoJPEG\r\nContent-Disposition: form-data; name=\"imgsz\"\r\n\r\n640\r\n"
+    "--BinGoJPEG\r\nContent-Disposition: form-data; name=\"imgsz\"\r\n\r\n224\r\n"
     "--BinGoJPEG\r\nContent-Disposition: form-data; name=\"file\"; filename=\"image.jpg\"\r\n"
     "Content-Type: image/jpeg\r\n\r\n";
 constexpr char multipartTail[] = "\r\n--BinGoJPEG--\r\n";
